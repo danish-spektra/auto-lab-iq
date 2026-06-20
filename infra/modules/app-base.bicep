@@ -35,6 +35,10 @@ param dbUser string = ''
 param dbPassword string = ''
 @description('ACA subnet resource ID (optional for VNet integration)')
 param acaSubnetId string = ''
+@description('ACR login server used to pull the image (e.g. myacr.azurecr.io)')
+param registryServer string = ''
+@description('User-assigned identity resource ID granted AcrPull on the registry')
+param userAssignedIdentityId string = ''
 
 var wpConsumptionName = 'Consumption'
 var encryptionKey = uniqueString(resourceGroup().id, 'n8n-encryption-key')
@@ -167,6 +171,12 @@ var volumesArr = mountEnabled ? [ {
 resource app 'Microsoft.App/containerApps@2025-02-02-preview' = {
   name: appName
   location: location
+  identity: !empty(userAssignedIdentityId) ? {
+    type: 'UserAssigned'
+    userAssignedIdentities: {
+      '${userAssignedIdentityId}': {}
+    }
+  } : null
   dependsOn: createNewEnvironment
     ? (mountEnabled ? [ env, managedStorageNew ] : [ env ])
     : (mountEnabled ? [ managedStorageExisting ] : [])
@@ -179,6 +189,12 @@ resource app 'Microsoft.App/containerApps@2025-02-02-preview' = {
           targetPort: 5678
           transport: 'http'
         }
+        registries: !empty(registryServer) ? [
+          {
+            server: registryServer
+            identity: userAssignedIdentityId
+          }
+        ] : []
         secrets: allSecrets
       }
       template: {

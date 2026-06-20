@@ -5,8 +5,8 @@
   "metadata": {
     "_generator": {
       "name": "bicep",
-      "version": "0.37.4.10188",
-      "templateHash": "8430422223507290260"
+      "version": "0.44.1.10279",
+      "templateHash": "10930490171900420603"
     }
   },
   "parameters": {
@@ -25,16 +25,15 @@
         "description": "Primary location for all resources"
       }
     },
-    "deploymentTier": {
+    "tier": {
       "type": "string",
-      "defaultValue": "Try",
       "allowedValues": [
         "Try",
         "Small",
         "Production"
       ],
       "metadata": {
-        "description": "Deployment tier: Try | Small | Production"
+        "description": "Deployment tier: Try | Small | Production (must be provided)"
       }
     },
     "acaEnvironmentName": {
@@ -51,15 +50,37 @@
         "description": "n8n Docker image"
       }
     },
+    "sourceImage": {
+      "type": "string",
+      "defaultValue": "docker.io/n8nio/n8n",
+      "metadata": {
+        "description": "Source image on Docker Hub to import into ACR (without tag)"
+      }
+    },
+    "imageTag": {
+      "type": "string",
+      "defaultValue": "latest",
+      "metadata": {
+        "description": "Image tag to import into ACR and run"
+      }
+    },
+    "useNfs": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Use NFS protocol for Azure Files mounts when persistence is enabled (Small/Prod)"
+      }
+    },
     "postgresAdminPassword": {
       "type": "securestring",
       "defaultValue": "[replace(newGuid(), '-', '')]"
     }
   },
   "variables": {
-    "isTry": "[equals(parameters('deploymentTier'), 'Try')]",
-    "isProd": "[equals(parameters('deploymentTier'), 'Production')]",
-    "createNewEnvironment": "[and(variables('isTry'), empty(parameters('acaEnvironmentName')))]",
+    "isTry": "[equals(parameters('tier'), 'Try')]",
+    "isProd": "[equals(parameters('tier'), 'Production')]",
+    "createNewEnvironmentTry": "[and(variables('isTry'), empty(parameters('acaEnvironmentName')))]",
+    "createNewEnvironmentNonTry": "[and(not(variables('isTry')), empty(parameters('acaEnvironmentName')))]",
     "baseName": "[toLower(replace(parameters('environmentName'), '_', '-'))]",
     "envNameSp": "[format('env-{0}', variables('baseName'))]",
     "vnetName": "[format('vnet-{0}', variables('baseName'))]",
@@ -68,13 +89,212 @@
     "storageAccountRaw": "[format('{0}{1}', variables('cleanedBase'), variables('storageHash'))]",
     "storageAccountName": "[if(greater(length(variables('storageAccountRaw')), 24), substring(variables('storageAccountRaw'), 0, 24), variables('storageAccountRaw'))]",
     "fileShareName": "n8ndata",
-    "pgServerName": "[format('pg-{0}', variables('baseName'))]"
+    "pgServerName": "[format('pg-{0}', variables('baseName'))]",
+    "acrHash": "[toLower(uniqueString(resourceGroup().id, variables('baseName'), 'acr'))]",
+    "acrRaw": "[format('acr{0}{1}', variables('cleanedBase'), variables('acrHash'))]",
+    "acrName": "[if(greater(length(variables('acrRaw')), 50), substring(variables('acrRaw'), 0, 50), variables('acrRaw'))]",
+    "uamiName": "[format('id-{0}', variables('baseName'))]"
   },
   "resources": {
+    "uami": {
+      "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+      "apiVersion": "2023-01-31",
+      "name": "[variables('uamiName')]",
+      "location": "[parameters('location')]"
+    },
+    "registry": {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "acr",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "location": {
+            "value": "[parameters('location')]"
+          },
+          "acrName": {
+            "value": "[variables('acrName')]"
+          },
+          "sourceImage": {
+            "value": "[parameters('sourceImage')]"
+          },
+          "imageTag": {
+            "value": "[parameters('imageTag')]"
+          },
+          "userAssignedIdentityId": {
+            "value": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('uamiName'))]"
+          },
+          "userAssignedIdentityPrincipalId": {
+            "value": "[reference('uami').principalId]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.44.1.10279",
+              "templateHash": "819182209653445268"
+            }
+          },
+          "parameters": {
+            "location": {
+              "type": "string",
+              "metadata": {
+                "description": "Location for resources"
+              }
+            },
+            "acrName": {
+              "type": "string",
+              "metadata": {
+                "description": "Globally unique ACR name (5-50 alphanumeric)"
+              }
+            },
+            "sourceImage": {
+              "type": "string",
+              "defaultValue": "docker.io/n8nio/n8n",
+              "metadata": {
+                "description": "Source image on Docker Hub to import (without tag)"
+              }
+            },
+            "imageTag": {
+              "type": "string",
+              "defaultValue": "latest",
+              "metadata": {
+                "description": "Image tag to import and run"
+              }
+            },
+            "targetRepository": {
+              "type": "string",
+              "defaultValue": "n8nio/n8n",
+              "metadata": {
+                "description": "Target repository path inside the ACR"
+              }
+            },
+            "userAssignedIdentityId": {
+              "type": "string",
+              "metadata": {
+                "description": "Resource ID of the user-assigned identity used for import + pull"
+              }
+            },
+            "userAssignedIdentityPrincipalId": {
+              "type": "string",
+              "metadata": {
+                "description": "Principal ID of the user-assigned identity"
+              }
+            }
+          },
+          "variables": {
+            "acrPullRoleId": "7f951dda-4ed3-4680-a7ca-43fe172d538d",
+            "importRoleId": "577a9874-89fd-4f24-9dbd-b5034d0ad23a"
+          },
+          "resources": [
+            {
+              "type": "Microsoft.ContainerRegistry/registries",
+              "apiVersion": "2023-11-01-preview",
+              "name": "[parameters('acrName')]",
+              "location": "[parameters('location')]",
+              "sku": {
+                "name": "Basic"
+              },
+              "properties": {
+                "adminUserEnabled": false
+              }
+            },
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.ContainerRegistry/registries', parameters('acrName'))]",
+              "name": "[guid(resourceId('Microsoft.ContainerRegistry/registries', parameters('acrName')), parameters('userAssignedIdentityPrincipalId'), variables('acrPullRoleId'))]",
+              "properties": {
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('acrPullRoleId'))]",
+                "principalId": "[parameters('userAssignedIdentityPrincipalId')]",
+                "principalType": "ServicePrincipal"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.ContainerRegistry/registries', parameters('acrName'))]"
+              ]
+            },
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.ContainerRegistry/registries', parameters('acrName'))]",
+              "name": "[guid(resourceId('Microsoft.ContainerRegistry/registries', parameters('acrName')), parameters('userAssignedIdentityPrincipalId'), variables('importRoleId'))]",
+              "properties": {
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('importRoleId'))]",
+                "principalId": "[parameters('userAssignedIdentityPrincipalId')]",
+                "principalType": "ServicePrincipal"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.ContainerRegistry/registries', parameters('acrName'))]"
+              ]
+            },
+            {
+              "type": "Microsoft.Resources/deploymentScripts",
+              "apiVersion": "2023-08-01",
+              "name": "import-n8n-image",
+              "location": "[parameters('location')]",
+              "kind": "AzureCLI",
+              "identity": {
+                "type": "UserAssigned",
+                "userAssignedIdentities": {
+                  "[format('{0}', parameters('userAssignedIdentityId'))]": {}
+                }
+              },
+              "properties": {
+                "azCliVersion": "2.61.0",
+                "retentionInterval": "PT1H",
+                "timeout": "PT30M",
+                "cleanupPreference": "OnSuccess",
+                "environmentVariables": [
+                  {
+                    "name": "ACR_NAME",
+                    "value": "[parameters('acrName')]"
+                  },
+                  {
+                    "name": "SOURCE_IMAGE",
+                    "value": "[format('{0}:{1}', parameters('sourceImage'), parameters('imageTag'))]"
+                  },
+                  {
+                    "name": "TARGET_IMAGE",
+                    "value": "[format('{0}:{1}', parameters('targetRepository'), parameters('imageTag'))]"
+                  }
+                ],
+                "scriptContent": "      set -e\r\n      for i in $(seq 1 10); do\r\n        if az acr import --name \"$ACR_NAME\" --source \"$SOURCE_IMAGE\" --image \"$TARGET_IMAGE\" --force; then\r\n          echo \"Import succeeded\"\r\n          exit 0\r\n        fi\r\n        echo \"Import attempt $i failed (RBAC propagation or transient). Retrying in 15s...\"\r\n        sleep 15\r\n      done\r\n      echo \"Import failed after retries\"\r\n      exit 1\r\n    "
+              },
+              "dependsOn": [
+                "[extensionResourceId(resourceId('Microsoft.ContainerRegistry/registries', parameters('acrName')), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.ContainerRegistry/registries', parameters('acrName')), parameters('userAssignedIdentityPrincipalId'), variables('importRoleId')))]"
+              ]
+            }
+          ],
+          "outputs": {
+            "loginServer": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.ContainerRegistry/registries', parameters('acrName')), '2023-11-01-preview').loginServer]"
+            },
+            "importedImage": {
+              "type": "string",
+              "value": "[format('{0}/{1}:{2}', reference(resourceId('Microsoft.ContainerRegistry/registries', parameters('acrName')), '2023-11-01-preview').loginServer, parameters('targetRepository'), parameters('imageTag'))]"
+            },
+            "acrName": {
+              "type": "string",
+              "value": "[parameters('acrName')]"
+            }
+          }
+        }
+      },
+      "dependsOn": [
+        "uami"
+      ]
+    },
     "persistence": {
       "condition": "[not(variables('isTry'))]",
       "type": "Microsoft.Resources/deployments",
-      "apiVersion": "2022-09-01",
+      "apiVersion": "2025-04-01",
       "name": "persistence",
       "properties": {
         "expressionEvaluationOptions": {
@@ -93,6 +313,9 @@
           },
           "fileShareName": {
             "value": "[variables('fileShareName')]"
+          },
+          "enablePrivateEndpoints": {
+            "value": true
           }
         },
         "template": {
@@ -102,8 +325,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.37.4.10188",
-              "templateHash": "175403342751252330"
+              "version": "0.44.1.10279",
+              "templateHash": "18213369692558101095"
             }
           },
           "parameters": {
@@ -142,7 +365,8 @@
           },
           "variables": {
             "peSubnetName": "pe-subnet",
-            "dbSubnetName": "db-subnet"
+            "dbSubnetName": "db-subnet",
+            "acaSubnetName": "aca-subnet"
           },
           "resources": {
             "vnet": {
@@ -180,6 +404,22 @@
                         }
                       ]
                     }
+                  },
+                  {
+                    "name": "[variables('acaSubnetName')]",
+                    "properties": {
+                      "addressPrefixes": [
+                        "10.50.3.0/24"
+                      ],
+                      "delegations": [
+                        {
+                          "name": "acaDelegation",
+                          "properties": {
+                            "serviceName": "Microsoft.App/environments"
+                          }
+                        }
+                      ]
+                    }
                   }
                 ]
               }
@@ -190,19 +430,17 @@
               "name": "[parameters('storageAccountName')]",
               "location": "[parameters('location')]",
               "sku": {
-                "name": "Standard_LRS"
+                "name": "Premium_LRS"
               },
-              "kind": "StorageV2",
+              "kind": "FileStorage",
               "properties": {
                 "allowBlobPublicAccess": false,
-                "minimumTlsVersion": "TLS1_2",
+                "supportsHttpsTrafficOnly": false,
                 "allowSharedKeyAccess": true,
                 "networkAcls": {
                   "bypass": "AzureServices",
                   "defaultAction": "[if(parameters('enablePrivateEndpoints'), 'Deny', 'Allow')]"
-                },
-                "isHnsEnabled": false,
-                "largeFileSharesState": "Enabled"
+                }
               }
             },
             "fileShare": {
@@ -210,8 +448,8 @@
               "apiVersion": "2023-01-01",
               "name": "[format('{0}/default/{1}', parameters('storageAccountName'), parameters('fileShareName'))]",
               "properties": {
-                "accessTier": "TransactionOptimized",
-                "enabledProtocols": "SMB"
+                "enabledProtocols": "NFS",
+                "shareQuota": 100
               },
               "dependsOn": [
                 "storage"
@@ -238,6 +476,30 @@
               },
               "dependsOn": [
                 "privateDnsZoneStorage",
+                "vnet"
+              ]
+            },
+            "privateDnsZonePostgres": {
+              "condition": "[parameters('enablePrivateEndpoints')]",
+              "type": "Microsoft.Network/privateDnsZones",
+              "apiVersion": "2024-06-01",
+              "name": "privatelink.postgres.database.azure.com",
+              "location": "global"
+            },
+            "dnsVnetLinkPostgres": {
+              "condition": "[parameters('enablePrivateEndpoints')]",
+              "type": "Microsoft.Network/privateDnsZones/virtualNetworkLinks",
+              "apiVersion": "2024-06-01",
+              "name": "[format('{0}/{1}', 'privatelink.postgres.database.azure.com', 'pg-link')]",
+              "location": "global",
+              "properties": {
+                "registrationEnabled": false,
+                "virtualNetwork": {
+                  "id": "[resourceId('Microsoft.Network/virtualNetworks', parameters('vnetName'))]"
+                }
+              },
+              "dependsOn": [
+                "privateDnsZonePostgres",
                 "vnet"
               ]
             },
@@ -317,6 +579,14 @@
             "fileShareName": {
               "type": "string",
               "value": "[parameters('fileShareName')]"
+            },
+            "postgresPrivateDnsZoneId": {
+              "type": "string",
+              "value": "[if(parameters('enablePrivateEndpoints'), resourceId('Microsoft.Network/privateDnsZones', 'privatelink.postgres.database.azure.com'), '')]"
+            },
+            "acaSubnetId": {
+              "type": "string",
+              "value": "[reference('vnet').subnets[2].id]"
             }
           }
         }
@@ -325,7 +595,7 @@
     "postgres": {
       "condition": "[variables('isProd')]",
       "type": "Microsoft.Resources/deployments",
-      "apiVersion": "2022-09-01",
+      "apiVersion": "2025-04-01",
       "name": "postgres",
       "properties": {
         "expressionEvaluationOptions": {
@@ -350,6 +620,9 @@
           },
           "adminPassword": {
             "value": "[parameters('postgresAdminPassword')]"
+          },
+          "privateDnsZoneId": {
+            "value": "[reference('persistence').outputs.postgresPrivateDnsZoneId.value]"
           }
         },
         "template": {
@@ -359,8 +632,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.37.4.10188",
-              "templateHash": "2288574821204638158"
+              "version": "0.44.1.10279",
+              "templateHash": "13762521877670813097"
             }
           },
           "parameters": {
@@ -401,6 +674,12 @@
               "metadata": {
                 "description": "Delegated subnet id for flexible server"
               }
+            },
+            "privateDnsZoneId": {
+              "type": "string",
+              "metadata": {
+                "description": "Private DNS zone resource ID for postgres"
+              }
             }
           },
           "variables": {
@@ -423,12 +702,12 @@
                 "version": "15",
                 "network": {
                   "delegatedSubnetResourceId": "[parameters('delegatedSubnetId')]",
-                  "privateDnsZoneArmResourceId": "",
+                  "privateDnsZoneArmResourceId": "[parameters('privateDnsZoneId')]",
                   "publicNetworkAccess": "Disabled"
                 },
                 "storage": {
                   "storageSizeGB": 64,
-                  "tier": "P4"
+                  "tier": "P10"
                 },
                 "backup": {
                   "backupRetentionDays": 7,
@@ -454,6 +733,12 @@
               "dependsOn": [
                 "server"
               ]
+            },
+            "pgPrivateDnsZone": {
+              "type": "Microsoft.Network/privateDnsZones",
+              "apiVersion": "2024-06-01",
+              "name": "privatelink.postgres.database.azure.com",
+              "location": "global"
             }
           },
           "outputs": {
@@ -476,6 +761,10 @@
             "adminPassword": {
               "type": "securestring",
               "value": "[variables('effectivePassword')]"
+            },
+            "connectionString": {
+              "type": "string",
+              "value": "[format('postgresql://{0}:{1}@{2}:5432/{3}', parameters('adminLogin'), variables('effectivePassword'), variables('fqdn'), parameters('databaseName'))]"
             }
           }
         }
@@ -486,7 +775,7 @@
     },
     "appBase": {
       "type": "Microsoft.Resources/deployments",
-      "apiVersion": "2022-09-01",
+      "apiVersion": "2025-04-01",
       "name": "app",
       "properties": {
         "expressionEvaluationOptions": {
@@ -497,10 +786,16 @@
           "location": {
             "value": "[parameters('location')]"
           },
-          "envName": "[if(variables('isTry'), if(empty(parameters('acaEnvironmentName')), createObject('value', format('env-{0}', parameters('environmentName'))), createObject('value', parameters('acaEnvironmentName'))), createObject('value', variables('envNameSp')))]",
-          "createNewEnvironment": "[if(variables('isTry'), createObject('value', variables('createNewEnvironment')), createObject('value', true()))]",
+          "envName": "[if(variables('isTry'), if(empty(parameters('acaEnvironmentName')), createObject('value', format('env-{0}', parameters('environmentName'))), createObject('value', parameters('acaEnvironmentName'))), if(empty(parameters('acaEnvironmentName')), createObject('value', variables('envNameSp')), createObject('value', parameters('acaEnvironmentName'))))]",
+          "createNewEnvironment": "[if(variables('isTry'), createObject('value', variables('createNewEnvironmentTry')), createObject('value', variables('createNewEnvironmentNonTry')))]",
           "image": {
-            "value": "[parameters('image')]"
+            "value": "[reference('registry').outputs.importedImage.value]"
+          },
+          "registryServer": {
+            "value": "[reference('registry').outputs.loginServer.value]"
+          },
+          "userAssignedIdentityId": {
+            "value": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('uamiName'))]"
           },
           "cpu": {
             "value": 2
@@ -508,19 +803,23 @@
           "memory": {
             "value": "4Gi"
           },
+          "deploymentTier": {
+            "value": "[parameters('tier')]"
+          },
           "mountEnabled": {
             "value": "[not(variables('isTry'))]"
           },
           "storageAccountName": "[if(not(variables('isTry')), createObject('value', reference('persistence').outputs.storageAccountName.value), createObject('value', ''))]",
           "fileShareName": "[if(not(variables('isTry')), createObject('value', reference('persistence').outputs.fileShareName.value), createObject('value', ''))]",
-          "storageAccountKey": "[if(not(variables('isTry')), createObject('value', listOutputsWithSecureValues('persistence', '2022-09-01').storageAccountKey), createObject('value', ''))]",
+          "storageAccountKey": "[if(not(variables('isTry')), createObject('value', listOutputsWithSecureValues('persistence', '2025-04-01').storageAccountKey), createObject('value', ''))]",
           "dbEnabled": {
             "value": "[variables('isProd')]"
           },
           "dbHost": "[if(variables('isProd'), createObject('value', reference('postgres').outputs.fqdn.value), createObject('value', ''))]",
           "dbDatabase": "[if(variables('isProd'), createObject('value', reference('postgres').outputs.databaseName.value), createObject('value', ''))]",
           "dbUser": "[if(variables('isProd'), createObject('value', reference('postgres').outputs.adminLogin.value), createObject('value', ''))]",
-          "dbPassword": "[if(variables('isProd'), createObject('value', listOutputsWithSecureValues('postgres', '2022-09-01').adminPassword), createObject('value', ''))]"
+          "dbPassword": "[if(variables('isProd'), createObject('value', listOutputsWithSecureValues('postgres', '2025-04-01').adminPassword), createObject('value', ''))]",
+          "acaSubnetId": "[if(not(variables('isTry')), createObject('value', reference('persistence').outputs.acaSubnetId.value), createObject('value', ''))]"
         },
         "template": {
           "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
@@ -529,8 +828,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.37.4.10188",
-              "templateHash": "6476697756077895129"
+              "version": "0.44.1.10279",
+              "templateHash": "1163021870211945752"
             }
           },
           "parameters": {
@@ -582,6 +881,13 @@
               "defaultValue": false,
               "metadata": {
                 "description": "Enable Azure File mount"
+              }
+            },
+            "deploymentTier": {
+              "type": "string",
+              "defaultValue": "Try",
+              "metadata": {
+                "description": "Deployment tier label for diagnostics"
               }
             },
             "storageAccountName": {
@@ -639,6 +945,27 @@
               "metadata": {
                 "description": "DB password"
               }
+            },
+            "acaSubnetId": {
+              "type": "string",
+              "defaultValue": "",
+              "metadata": {
+                "description": "ACA subnet resource ID (optional for VNet integration)"
+              }
+            },
+            "registryServer": {
+              "type": "string",
+              "defaultValue": "",
+              "metadata": {
+                "description": "ACR login server used to pull the image (e.g. myacr.azurecr.io)"
+              }
+            },
+            "userAssignedIdentityId": {
+              "type": "string",
+              "defaultValue": "",
+              "metadata": {
+                "description": "User-assigned identity resource ID granted AcrPull on the registry"
+              }
             }
           },
           "variables": {
@@ -648,7 +975,11 @@
             "suffix": "[toLower(substring(uniqueString(resourceGroup().id, parameters('envName'), parameters('image')), 0, 5))]",
             "appName": "[format('n8n-{0}', variables('suffix'))]",
             "effectiveEnvId": "[if(parameters('createNewEnvironment'), resourceId('Microsoft.App/managedEnvironments', parameters('envName')), resourceId('Microsoft.App/managedEnvironments', parameters('envName')))]",
-            "dbEnv": "[if(parameters('dbEnabled'), createArray(createObject('name', 'DB_TYPE', 'value', 'postgresdb'), createObject('name', 'DB_POSTGRESDB_HOST', 'value', parameters('dbHost')), createObject('name', 'DB_POSTGRESDB_PORT', 'value', '5432'), createObject('name', 'DB_POSTGRESDB_DATABASE', 'value', parameters('dbDatabase')), createObject('name', 'DB_POSTGRESDB_USER', 'value', parameters('dbUser')), createObject('name', 'DB_POSTGRESDB_PASSWORD', 'secretRef', 'db-password'), createObject('name', 'DB_POSTGRESDB_SCHEMA', 'value', 'n8n')), createArray())]"
+            "dbEnv": "[if(parameters('dbEnabled'), createArray(createObject('name', 'DB_TYPE', 'value', 'postgresdb'), createObject('name', 'DB_POSTGRESDB_HOST', 'value', parameters('dbHost')), createObject('name', 'DB_POSTGRESDB_PORT', 'value', '5432'), createObject('name', 'DB_POSTGRESDB_DATABASE', 'value', parameters('dbDatabase')), createObject('name', 'DB_POSTGRESDB_USER', 'value', parameters('dbUser')), createObject('name', 'DB_POSTGRESDB_PASSWORD', 'secretRef', 'db-password'), createObject('name', 'DB_POSTGRESDB_SCHEMA', 'value', 'n8n'), createObject('name', 'DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED', 'value', 'false')), createArray())]",
+            "storageSecret": "[if(parameters('mountEnabled'), createArray(createObject('name', 'storage-key', 'value', parameters('storageAccountKey'))), createArray())]",
+            "dbSecret": "[if(parameters('dbEnabled'), createArray(createObject('name', 'db-password', 'value', parameters('dbPassword'))), createArray())]",
+            "allSecrets": "[concat(variables('storageSecret'), variables('dbSecret'))]",
+            "volumesArr": "[if(parameters('mountEnabled'), createArray(createObject('name', 'n8n-data', 'storageType', 'AzureFile', 'storageName', 'n8n-storage')), createArray())]"
           },
           "resources": {
             "env": {
@@ -663,7 +994,8 @@
                     "name": "[variables('wpConsumptionName')]",
                     "workloadProfileType": "Consumption"
                   }
-                ]
+                ],
+                "vnetConfiguration": "[if(not(empty(parameters('acaSubnetId'))), createObject('infrastructureSubnetId', parameters('acaSubnetId')), null())]"
               }
             },
             "existingEnv": {
@@ -675,9 +1007,10 @@
             },
             "app": {
               "type": "Microsoft.App/containerApps",
-              "apiVersion": "2024-03-01",
+              "apiVersion": "2025-02-02-preview",
               "name": "[variables('appName')]",
               "location": "[parameters('location')]",
+              "identity": "[if(not(empty(parameters('userAssignedIdentityId'))), createObject('type', 'UserAssigned', 'userAssignedIdentities', createObject(format('{0}', parameters('userAssignedIdentityId')), createObject())), null())]",
               "properties": {
                 "managedEnvironmentId": "[variables('effectiveEnvId')]",
                 "workloadProfileName": "[variables('wpConsumptionName')]",
@@ -687,15 +1020,16 @@
                     "targetPort": 5678,
                     "transport": "http"
                   },
-                  "secrets": "[concat(if(parameters('mountEnabled'), createArray(createObject('name', 'storage-key', 'value', parameters('storageAccountKey'))), createArray()), if(parameters('dbEnabled'), createArray(createObject('name', 'db-password', 'value', parameters('dbPassword'))), createArray()))]"
+                  "registries": "[if(not(empty(parameters('registryServer'))), createArray(createObject('server', parameters('registryServer'), 'identity', parameters('userAssignedIdentityId'))), createArray())]",
+                  "secrets": "[variables('allSecrets')]"
                 },
                 "template": {
-                  "volumes": "[if(parameters('mountEnabled'), createArray(createObject('name', 'n8n-data', 'storageType', 'AzureFile', 'storageName', 'n8n-storage')), createArray())]",
+                  "volumes": "[if(parameters('mountEnabled'), createArray(createObject('name', 'n8n-data', 'storageType', 'NfsAzureFile', 'storageName', 'n8n-storage', 'mountOptions', 'vers=4.1')), createArray())]",
                   "containers": [
                     {
                       "name": "n8n",
                       "image": "[parameters('image')]",
-                      "env": "[concat(createArray(createObject('name', 'N8N_ENCRYPTION_KEY', 'value', variables('encryptionKey')), createObject('name', 'GENERIC_TIMEZONE', 'value', 'UTC'), createObject('name', 'WEBHOOK_URL', 'value', format('https://{0}', format('{0}.{1}', variables('appName'), if(parameters('createNewEnvironment'), reference('env').defaultDomain, reference('existingEnv').defaultDomain)))), createObject('name', 'TRUST_PROXY', 'value', 'true'), createObject('name', 'N8N_BASIC_AUTH_ACTIVE', 'value', 'true'), createObject('name', 'N8N_BASIC_AUTH_USER', 'value', 'n8nuser'), createObject('name', 'N8N_BASIC_AUTH_PASSWORD', 'value', variables('basicAuthPassword')), createObject('name', 'N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS', 'value', 'false')), variables('dbEnv'))]",
+                      "env": "[concat(createArray(createObject('name', 'N8N_ENCRYPTION_KEY', 'value', variables('encryptionKey')), createObject('name', 'GENERIC_TIMEZONE', 'value', 'UTC'), createObject('name', 'WEBHOOK_URL', 'value', format('https://{0}', format('{0}.{1}', variables('appName'), if(parameters('createNewEnvironment'), reference('env').defaultDomain, reference('existingEnv').defaultDomain)))), createObject('name', 'TRUST_PROXY', 'value', 'true'), createObject('name', 'N8N_BASIC_AUTH_ACTIVE', 'value', 'true'), createObject('name', 'N8N_BASIC_AUTH_USER', 'value', 'n8nuser'), createObject('name', 'N8N_BASIC_AUTH_PASSWORD', 'value', variables('basicAuthPassword')), createObject('name', 'N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS', 'value', 'false'), createObject('name', 'DEPLOYMENT_TIER', 'value', parameters('deploymentTier'))), variables('dbEnv'))]",
                       "resources": {
                         "cpu": "[parameters('cpu')]",
                         "memory": "[parameters('memory')]"
@@ -711,19 +1045,36 @@
               },
               "dependsOn": [
                 "env",
-                "existingEnv"
+                "existingEnv",
+                "managedStorageExisting",
+                "managedStorageNew"
               ]
             },
-            "managedStorage": {
-              "condition": "[parameters('mountEnabled')]",
+            "managedStorageNew": {
+              "condition": "[and(parameters('mountEnabled'), parameters('createNewEnvironment'))]",
               "type": "Microsoft.App/managedEnvironments/storages",
-              "apiVersion": "2024-03-01",
-              "name": "[format('{0}/n8n-storage', parameters('envName'))]",
+              "apiVersion": "2025-02-02-preview",
+              "name": "[format('{0}/{1}', parameters('envName'), 'n8n-storage')]",
               "properties": {
-                "azureFile": {
-                  "accountName": "[parameters('storageAccountName')]",
-                  "accountKey": "[parameters('storageAccountKey')]",
-                  "shareName": "[parameters('fileShareName')]",
+                "nfsAzureFile": {
+                  "server": "[format('{0}.privatelink.file.core.windows.net', parameters('storageAccountName'))]",
+                  "shareName": "[format('/{0}/{1}', parameters('storageAccountName'), parameters('fileShareName'))]",
+                  "accessMode": "ReadWrite"
+                }
+              },
+              "dependsOn": [
+                "env"
+              ]
+            },
+            "managedStorageExisting": {
+              "condition": "[and(parameters('mountEnabled'), not(parameters('createNewEnvironment')))]",
+              "type": "Microsoft.App/managedEnvironments/storages",
+              "apiVersion": "2025-02-02-preview",
+              "name": "[format('{0}/{1}', parameters('envName'), 'n8n-storage')]",
+              "properties": {
+                "nfsAzureFile": {
+                  "server": "[format('{0}.privatelink.file.core.windows.net', parameters('storageAccountName'))]",
+                  "shareName": "[format('/{0}/{1}', parameters('storageAccountName'), parameters('fileShareName'))]",
                   "accessMode": "ReadWrite"
                 }
               }
@@ -755,7 +1106,9 @@
       },
       "dependsOn": [
         "persistence",
-        "postgres"
+        "postgres",
+        "registry",
+        "uami"
       ]
     }
   },
@@ -798,7 +1151,7 @@
     },
     "_diagnosticDeploymentTierParam": {
       "type": "string",
-      "value": "[parameters('deploymentTier')]"
+      "value": "[parameters('tier')]"
     }
   }
 }

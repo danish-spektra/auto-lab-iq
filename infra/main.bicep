@@ -21,6 +21,10 @@ param acaEnvironmentName string = ''
 
 @description('n8n Docker image')
 param image string = 'docker.n8n.io/n8nio/n8n'
+@description('Source image on Docker Hub to import into ACR (without tag)')
+param sourceImage string = 'docker.io/n8nio/n8n'
+@description('Image tag to import into ACR and run')
+param imageTag string = 'latest'
 @description('Use NFS protocol for Azure Files mounts when persistence is enabled (Small/Prod)')
 param useNfs bool = true
 
@@ -44,8 +48,32 @@ var storageAccountRaw = '${cleanedBase}${storageHash}'
 var storageAccountName = length(storageAccountRaw) > 24 ? substring(storageAccountRaw, 0, 24) : storageAccountRaw
 var fileShareName = 'n8ndata'
 var pgServerName = 'pg-${baseName}'
+// ACR + user-assigned identity naming
+var acrHash = toLower(uniqueString(resourceGroup().id, baseName, 'acr'))
+var acrRaw = 'acr${cleanedBase}${acrHash}'
+var acrName = length(acrRaw) > 50 ? substring(acrRaw, 0, 50) : acrRaw
+var uamiName = 'id-${baseName}'
 @secure()
 param postgresAdminPassword string = replace(newGuid(), '-', '')
+
+// User-assigned identity shared by the image import script and the Container App pull
+resource uami 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
+  name: uamiName
+  location: location
+}
+
+// ACR + one-time image import (all tiers) to avoid Docker Hub pull rate limits
+module registry 'modules/acr.bicep' = {
+  name: 'acr'
+  params: {
+    location: location
+    acrName: acrName
+    sourceImage: sourceImage
+    imageTag: imageTag
+    userAssignedIdentityId: uami.id
+    userAssignedIdentityPrincipalId: uami.properties.principalId
+  }
+}
 
 // Network + storage for Small/Prod
 module persistence 'modules/environment-network.bicep' = if (!isTry) {
@@ -86,7 +114,9 @@ module appBase 'modules/app-base.bicep' = {
       ? (empty(acaEnvironmentName) ? 'env-${environmentName}' : acaEnvironmentName)
       : (empty(acaEnvironmentName) ? envNameSp : acaEnvironmentName)
     createNewEnvironment: isTry ? createNewEnvironmentTry : createNewEnvironmentNonTry
-    image: image
+    image: registry.outputs.importedImage
+    registryServer: registry.outputs.loginServer
+    userAssignedIdentityId: uami.id
     cpu: 2
     memory: '4Gi'
   deploymentTier: tier
@@ -102,7 +132,7 @@ module appBase 'modules/app-base.bicep' = {
     dbPassword: isProd ? postgres.outputs.adminPassword : ''
     acaSubnetId: !isTry ? persistence.outputs.acaSubnetId : ''
   }
-  dependsOn: !isTry ? (isProd ? [ persistence, postgres ] : [ persistence ]) : []
+  dependsOn: !isTry ? (isProd ? [ registry, persistence, postgres ] : [ registry, persistence ]) : [ registry ]
 }
 
 output AZURE_LOCATION string = location
